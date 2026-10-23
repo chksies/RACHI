@@ -1,4 +1,5 @@
 import { google } from "googleapis";
+import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createOAuthClient, SCOPES, tokenPath } from "./auth.js";
@@ -50,7 +51,24 @@ const server = createServer(async (req, res) => {
   }
 });
 
+/** Open the consent page in the default browser. Best effort: the URL is printed as a fallback. */
+function openBrowser(url: string) {
+  const [cmd, args]: [string, string[]] =
+    process.platform === "win32"
+      ? ["rundll32", ["url.dll,FileProtocolHandler", url]] // handles the & in the URL, unlike `start`
+      : process.platform === "darwin"
+        ? ["open", [url]]
+        : ["xdg-open", [url]];
+  try {
+    spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref();
+  } catch {
+    // ignore: the user can open the printed URL
+  }
+}
+
 server.listen(Number(redirect.port || 80), () => {
-  console.log("Open this URL in your browser and grant read-only Gmail access:\n");
+  console.log("Opening your browser. Approve read-only Gmail access there.");
+  console.log("If it does not open, paste this URL into your browser:\n");
   console.log(authUrl);
+  openBrowser(authUrl);
 });

@@ -1,4 +1,4 @@
-import type { createOAuthClient } from "./gmail/auth.js";
+import { isLoginExpired, REAUTH_MESSAGE, reloadTokensIfChanged, type createOAuthClient } from "./gmail/auth.js";
 import type { Db } from "./db.js";
 import { fetchEmail, listJobMessageIds } from "./gmail/fetch.js";
 import { processEmail, type Outcome } from "./pipeline.js";
@@ -54,6 +54,8 @@ export interface PollStatus {
   /** Changes whenever a poll or sweep actually added or moved something, so the page can offer a refresh. */
   lastChangeAt: string | null;
   lastError: string | null;
+  /** The saved Gmail login was rejected; nothing will sync until the user signs in again. */
+  needsReauth: boolean;
 }
 
 export const pollStatus: PollStatus = {
@@ -64,7 +66,11 @@ export const pollStatus: PollStatus = {
   nextPollAt: null,
   lastChangeAt: null,
   lastError: null,
+  needsReauth: false,
 };
+
+/** While waiting for the user to sign in again, retry every minute (one cheap request) so sync resumes quickly. */
+const REAUTH_RETRY_MS = 60_000;
 
 let runNow: (() => boolean) | null = null;
 
@@ -88,6 +94,8 @@ export function startPolling(db: Db, auth: OAuth2Client, intervalMinutes: number
     clearTimeout(timer);
     pollStatus.running = true;
     try {
+      // "npm run auth" rewrites token.json; pick that up without a restart.
+      if (reloadTokensIfChanged(auth)) log("picked up a fresh Gmail login");
       const summary = await pollOnce(db, auth);
       log(`poll: ${JSON.stringify(summary)}`);
       let changed = summary.created + summary.updated + summary.queued > 0;
@@ -98,14 +106,17 @@ export function startPolling(db: Db, auth: OAuth2Client, intervalMinutes: number
       }
       pollStatus.lastPollAt = new Date().toISOString();
       pollStatus.lastError = null;
+      pollStatus.needsReauth = false;
       if (changed) pollStatus.lastChangeAt = pollStatus.lastPollAt;
     } catch (err) {
-      pollStatus.lastError = err instanceof Error ? err.message : String(err);
+      pollStatus.needsReauth = isLoginExpired(err);
+      pollStatus.lastError = pollStatus.needsReauth ? REAUTH_MESSAGE : err instanceof Error ? err.message : String(err);
       log(`poll failed: ${pollStatus.lastError}`);
     } finally {
+      const delay = pollStatus.needsReauth ? REAUTH_RETRY_MS : intervalMinutes * 60_000;
       pollStatus.running = false;
-      pollStatus.nextPollAt = new Date(Date.now() + intervalMinutes * 60_000).toISOString();
-      timer = setTimeout(() => void tick(), intervalMinutes * 60_000);
+      pollStatus.nextPollAt = new Date(Date.now() + delay).toISOString();
+      timer = setTimeout(() => void tick(), delay);
     }
   };
 

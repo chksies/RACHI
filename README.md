@@ -30,6 +30,8 @@ Everything RACHI decides is an explicit rule you can read and change in [`src/te
 
 OAuth 2.0 with the `gmail.readonly` scope. The app can read mail but cannot send, modify or delete it. Tokens live in `token.json` on your machine (git-ignored) and refresh automatically.
 
+**If sync stops with "Your Gmail login expired":** while the Google Cloud app is in *Testing* mode, Google expires the saved login after 7 days. Double-click `reconnect-gmail.bat` (or run `npm run auth`), approve the read-only request, and a running RACHI picks the new login up within a minute with no restart. The dashboard retries every minute until it works. Publishing the Google app to *In production* (Google Cloud Console, Audience, Publish app) removes the 7-day limit.
+
 ## Setup
 
 1. In Google Cloud Console, enable the Gmail API and create an OAuth client (Desktop app). Add `http://localhost:3001/oauth2callback` as a redirect URI.
