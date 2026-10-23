@@ -173,3 +173,24 @@ describe("resolveReview without a typed company", () => {
     expect(company(db)).toBe("Unknown");
   });
 });
+
+describe("application emails", () => {
+  it("keeps every email behind an application, oldest first, and fills missing bodies from Gmail", async () => {
+    const { emailsFor } = await import("./emails.js");
+    const db = openDb(":memory:");
+    const applied = mail({ id: "m1", from: "Render <x@ashbyhq.com>", subject: "Application Received — Engineer at Render", body: "Thank you for applying", date: new Date("2026-10-01T10:00:00Z") });
+    const rejected = mail({ id: "m2", from: "Render <jobs@ashbyhq.com>", subject: "Your application to Render", body: "Unfortunately we are moving forward with other candidates.", date: new Date("2026-10-05T10:00:00Z") });
+    expect(processEmail(db, applied)).toBe("created");
+    expect(processEmail(db, rejected)).toBe("updated");
+    const id = (db.prepare("SELECT id FROM applications").get() as { id: number }).id;
+    const list = await emailsFor(db, id);
+    expect(list.map((e) => e.gmail_message_id)).toEqual(["m1", "m2"]);
+    expect(list[1]!.body).toContain("other candidates");
+
+    // An application from before the table existed: adopt its first message id and fetch the body on view.
+    db.prepare("DELETE FROM application_emails").run();
+    const fetched = await emailsFor(db, id, async () => applied);
+    expect(fetched).toHaveLength(1);
+    expect(fetched[0]!.body).toBe("Thank you for applying");
+  });
+});

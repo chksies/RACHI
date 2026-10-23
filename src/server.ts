@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import type { Db } from "./db.js";
 import { findExisting } from "./dedup.js";
+import { emailsFor, type EmailFetcher } from "./emails.js";
 import { senderCompany } from "./parsers/index.js";
 import { resolveReview } from "./pipeline.js";
 import { pollStatus, triggerPoll } from "./poller.js";
@@ -68,6 +69,48 @@ const DASHBOARD_SCRIPT = `<script>
   }
 
   [].forEach.call(document.querySelectorAll("th[data-sort]"), function (th) { th.addEventListener("click", function () { sortBy(th.dataset.sort); }); });
+
+  // Click a row to read the emails behind it. All text goes in via textContent, never innerHTML.
+  var drawer = document.getElementById("drawer"), dBody = document.getElementById("d-body"), opener = null;
+  function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+  function closeDrawer() { drawer.hidden = true; document.body.classList.remove("noscroll"); if (opener) opener.focus(); }
+  function renderEmails(list) {
+    dBody.textContent = "";
+    if (!list.length) { dBody.appendChild(el("div", "empty", "No emails saved for this application yet.")); return; }
+    list.forEach(function (m) {
+      var card = el("article", "mail"), head = el("div", "mail-head");
+      if (m.kind) head.appendChild(el("span", "kind", m.kind));
+      head.appendChild(el("span", "shown", m.received_at ? m.received_at.slice(0, 10) : ""));
+      var open = el("a", "gl", "Open in Gmail"); open.href = m.gmail_url; open.target = "_blank"; open.rel = "noopener";
+      head.appendChild(open);
+      card.appendChild(head);
+      card.appendChild(el("div", "mail-subject", m.subject || "(no subject)"));
+      if (m.sender) card.appendChild(el("div", "meta", m.sender));
+      card.appendChild(el("pre", "mail-body", m.body == null ? "Could not load the email text. Use Open in Gmail." : m.body));
+      dBody.appendChild(card);
+    });
+  }
+  function openRow(r) {
+    opener = r;
+    document.getElementById("d-title").textContent = r.querySelector(".co").lastChild.textContent;
+    document.getElementById("d-sub").textContent = r.querySelector(".role").textContent;
+    var pill = document.getElementById("d-pill"); pill.textContent = r.dataset.status; pill.className = "pill " + r.dataset.status;
+    dBody.textContent = ""; dBody.appendChild(el("div", "empty", "Loading\\u2026"));
+    drawer.hidden = false; document.body.classList.add("noscroll");
+    document.getElementById("d-close").focus();
+    var id = r.dataset.id;
+    fetch("/api/applications/" + id + "/emails").then(function (res) { if (!res.ok) throw 0; return res.json(); })
+      .then(function (list) { if (opener === r && !drawer.hidden) renderEmails(list); })
+      .catch(function () { dBody.textContent = ""; dBody.appendChild(el("div", "empty", "Could not load emails.")); });
+  }
+  rows.forEach(function (r) {
+    r.tabIndex = 0; r.setAttribute("role", "button");
+    r.addEventListener("click", function () { openRow(r); });
+    r.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openRow(r); } });
+  });
+  document.getElementById("d-close").addEventListener("click", closeDrawer);
+  drawer.addEventListener("click", function (e) { if (e.target === drawer) closeDrawer(); });
+  addEventListener("keydown", function (e) { if (e.key === "Escape" && !drawer.hidden) closeDrawer(); });
   addEventListener("hashchange", apply);
   q.addEventListener("input", apply);
   apply();
@@ -100,8 +143,18 @@ function dismiss(id) {
 }
 </script>`;
 
-export function buildServer(db: Db) {
+export function buildServer(db: Db, fetchById?: EmailFetcher) {
   const app = Fastify({ logger: true });
+
+  // The emails behind one application, oldest first, for the panel opened by clicking a row.
+  app.get<{ Params: { id: string } }>("/api/applications/:id/emails", async (req, reply) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return reply.code(400).send({ error: "invalid id" });
+    const emails = await emailsFor(db, id, fetchById);
+    return reply.header("cache-control", "no-store").send(
+      emails.map((e) => ({ ...e, gmail_url: gmailLink(e.gmail_message_id) })),
+    );
+  });
 
   const reviewCount = () => (db.prepare("SELECT COUNT(*) AS n FROM review_queue WHERE resolved = 0").get() as { n: number }).n;
 
@@ -165,7 +218,7 @@ export function buildServer(db: Db) {
     <tbody id="rows">
 ${rows
   .map(
-    (r) => `<tr data-status="${esc(r.status)}" data-company="${esc(r.company.toLowerCase())}" data-date="${esc(r.date_applied ?? "")}">
+    (r) => `<tr data-id="${r.id}" data-status="${esc(r.status)}" data-company="${esc(r.company.toLowerCase())}" data-date="${esc(r.date_applied ?? "")}">
 <td><div class="co"><span class="badge" style="background:hsl(${hue(r.company)} 52% 44%)">${esc(initial(r.company))}</span>${esc(r.company)}</div></td>
 <td class="role col-role">${esc(r.role)}</td>
 <td class="date">${esc(r.date_applied)}</td>
@@ -176,6 +229,16 @@ ${rows
 <tr id="empty" hidden><td colspan="5" class="empty">No applications match.</td></tr>
     </tbody>
   </table></div>
+</div>
+<div class="drawer" id="drawer" hidden>
+  <aside class="sheet" role="dialog" aria-modal="true" aria-labelledby="d-title">
+    <header class="sheet-head">
+      <div><h2 id="d-title"></h2><div class="meta" id="d-sub"></div></div>
+      <span class="pill" id="d-pill"></span>
+      <button type="button" id="d-close" class="x" aria-label="Close">&times;</button>
+    </header>
+    <div class="sheet-body" id="d-body"></div>
+  </aside>
 </div>`;
 
     return reply.type("text/html").send(page({ title: "RACHI", active: "applications", reviewCount: review, body, script: DASHBOARD_SCRIPT }));

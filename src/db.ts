@@ -26,6 +26,19 @@ CREATE TABLE IF NOT EXISTS processed_messages (
   processed_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- The emails behind each application (applied / interview / rejection), shown when a row is opened.
+-- Body is NULL until fetched; sender/subject/received_at are NULL for emails adopted from before this table.
+CREATE TABLE IF NOT EXISTS application_emails (
+  gmail_message_id TEXT PRIMARY KEY,
+  application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+  kind TEXT,
+  sender TEXT,
+  subject TEXT,
+  received_at TEXT,
+  body TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_application_emails_app ON application_emails(application_id);
+
 -- Job-related emails no parser understood. Never silently dropped.
 CREATE TABLE IF NOT EXISTS review_queue (
   gmail_message_id TEXT PRIMARY KEY,

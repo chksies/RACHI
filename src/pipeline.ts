@@ -1,6 +1,7 @@
 import { classify } from "./classifier.js";
 import type { Db } from "./db.js";
 import { companyKey, findByText, findExisting, nextStatus } from "./dedup.js";
+import { recordEmail } from "./emails.js";
 import { parseEmail } from "./parsers/index.js";
 import type { ApplicationStatus, EmailKind, RawEmail } from "./types.js";
 
@@ -54,6 +55,7 @@ export function processEmail(db: Db, email: RawEmail): Outcome {
         appendNote(existing.notes, `${date} ${kind}: ${email.subject}`),
         existing.id,
       );
+      recordEmail(db, existing.id, { ...email, kind, date: email.date });
       markProcessed(db, email.id, kind);
       return "updated";
     }
@@ -62,10 +64,13 @@ export function processEmail(db: Db, email: RawEmail): Outcome {
     // (it predates the lookback window, or was sent from another address). Still log it.
     if (parsed && (kind === "confirmation" || kind === "rejection" || kind === "interview")) {
       const applied = kind === "confirmation" ? date : null;
-      db.prepare(
-        `INSERT INTO applications (company, company_key, role, location, date_applied, status, source, gmail_message_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(parsed.company, companyKey(parsed.company), parsed.role, parsed.location, applied, status, parsed.source, email.id);
+      const { lastInsertRowid } = db
+        .prepare(
+          `INSERT INTO applications (company, company_key, role, location, date_applied, status, source, gmail_message_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(parsed.company, companyKey(parsed.company), parsed.role, parsed.location, applied, status, parsed.source, email.id);
+      recordEmail(db, Number(lastInsertRowid), { ...email, kind, date: email.date });
       markProcessed(db, email.id, kind);
       return "created";
     }
@@ -94,8 +99,8 @@ export interface ReviewDecision {
  */
 export function resolveReview(db: Db, id: string, decision: ReviewDecision): "created" | "updated" | "not_found" {
   const item = db
-    .prepare("SELECT sender, subject, received_at FROM review_queue WHERE gmail_message_id = ? AND resolved = 0")
-    .get(id) as { sender: string | null; subject: string | null; received_at: string | null } | undefined;
+    .prepare("SELECT sender, subject, received_at, kind FROM review_queue WHERE gmail_message_id = ? AND resolved = 0")
+    .get(id) as { sender: string | null; subject: string | null; received_at: string | null; kind: string | null } | undefined;
   if (!item) return "not_found";
 
   const company = decision.company?.trim() || guessCompany(db, item.sender ?? "", item.subject ?? "");
@@ -105,7 +110,9 @@ export function resolveReview(db: Db, id: string, decision: ReviewDecision): "cr
   return db.transaction((): "created" | "updated" => {
     const existing = findExisting(db, company, role);
     let outcome: "created" | "updated";
+    let appId: number;
     if (existing) {
+      appId = existing.id;
       db.prepare("UPDATE applications SET status = ?, role = COALESCE(role, ?), notes = ? WHERE id = ?").run(
         decision.status,
         role,
@@ -115,12 +122,17 @@ export function resolveReview(db: Db, id: string, decision: ReviewDecision): "cr
       outcome = "updated";
     } else {
       const applied = decision.status === "applied" ? (item.received_at ?? "").slice(0, 10) || today : null;
-      db.prepare(
-        `INSERT INTO applications (company, company_key, role, location, date_applied, status, source, gmail_message_id)
-         VALUES (?, ?, ?, NULL, ?, ?, ?, ?)`,
-      ).run(company, companyKey(company), role, applied, decision.status, "review", id);
+      const { lastInsertRowid } = db
+        .prepare(
+          `INSERT INTO applications (company, company_key, role, location, date_applied, status, source, gmail_message_id)
+           VALUES (?, ?, ?, NULL, ?, ?, ?, ?)`,
+        )
+        .run(company, companyKey(company), role, applied, decision.status, "review", id);
+      appId = Number(lastInsertRowid);
       outcome = "created";
     }
+    // Body isn't kept in the queue; it is fetched from Gmail the first time the email is viewed.
+    recordEmail(db, appId, { id, from: item.sender, subject: item.subject, date: item.received_at, kind: item.kind });
     db.prepare("UPDATE review_queue SET resolved = 1 WHERE gmail_message_id = ?").run(id);
     return outcome;
   })();

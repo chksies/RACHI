@@ -2,6 +2,7 @@ import type { createOAuthClient } from "./gmail/auth.js";
 import { classify } from "./classifier.js";
 import type { Db } from "./db.js";
 import { companyKey, nextStatus } from "./dedup.js";
+import { recordEmail } from "./emails.js";
 import { fetchEmail, searchMessageIds } from "./gmail/fetch.js";
 import { isTerminalState } from "./templates.js";
 import type { Application, ApplicationStatus, RawEmail } from "./types.js";
@@ -56,6 +57,7 @@ export function applyStatusMail(db: Db, candidates: Application[], email: RawEma
     target.notes ? `${target.notes}\n${note}` : note,
     target.id,
   );
+  recordEmail(db, target.id, { ...email, kind, date: email.date });
   db.prepare("INSERT OR IGNORE INTO processed_messages (gmail_message_id, kind) VALUES (?, ?)").run(email.id, kind);
   return "updated";
 }
