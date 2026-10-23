@@ -25,9 +25,16 @@ function sameRole(a: string | null, b: string | null): boolean {
  * separate application.
  */
 export function findExisting(db: Db, company: string, role: string | null): Application | null {
+  const key = companyKey(company);
+  // An application matches by its current name or by any name the user renamed it from.
   const rows = db
-    .prepare("SELECT * FROM applications WHERE company_key = ? ORDER BY id DESC")
-    .all(companyKey(company)) as Application[];
+    .prepare(
+      `SELECT * FROM applications WHERE company_key = ?
+       UNION
+       SELECT a.* FROM applications a JOIN application_aliases x ON x.application_id = a.id WHERE x.company_key = ?
+       ORDER BY id DESC`,
+    )
+    .all(key, key) as Application[];
   return rows.find((r) => sameRole(r.role, role)) ?? null;
 }
 
@@ -35,9 +42,18 @@ export function findExisting(db: Db, company: string, role: string | null): Appl
 export function findByText(db: Db, text: string): Application | null {
   const haystack = ` ${companyKey(text)} `;
   const rows = db
-    .prepare("SELECT * FROM applications ORDER BY length(company_key) DESC, id DESC")
-    .all() as Application[];
-  return rows.find((r) => r.company_key && haystack.includes(` ${r.company_key} `)) ?? null;
+    .prepare(
+      `SELECT * FROM (
+         SELECT a.*, a.company_key AS match_key FROM applications a
+         UNION ALL
+         SELECT a.*, x.company_key AS match_key FROM application_aliases x JOIN applications a ON a.id = x.application_id
+       ) ORDER BY length(match_key) DESC, id DESC`,
+    )
+    .all() as (Application & { match_key: string })[];
+  const hit = rows.find((r) => r.match_key && haystack.includes(` ${r.match_key} `));
+  if (!hit) return null;
+  const { match_key: _ignored, ...app } = hit;
+  return app;
 }
 
 const RANK: Record<ApplicationStatus, number> = { applied: 0, interviewing: 1, offer: 2, rejected: 3, withdrawn: 3 };

@@ -14,6 +14,7 @@ export const initial = (company: string) => (company.match(/[\p{L}\p{N}]/u)?.[0]
 
 const STYLE = `<style>
 :root{
+  color-scheme:light dark;
   --bg:#f5f6f8;--surface:#fff;--text:#12151c;--muted:#667085;--border:#e5e7ec;--hover:#f0f2f6;
   --accent:#4f46e5;--accent-soft:#eef0ff;
   --applied:#2563eb;--applied-bg:#e8f0fe;
@@ -155,6 +156,19 @@ body.noscroll{overflow:hidden}
 .mail-subject{font-weight:600;margin-top:6px;overflow-wrap:anywhere}
 .mail .meta{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 .mail-body{margin:12px 0 0;padding-top:12px;border-top:1px solid var(--border);white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:14px;max-height:55vh;overflow:auto}
+
+/* edit form in the panel */
+.edit-box{padding:14px 20px;border-bottom:1px solid var(--border);background:var(--surface)}
+.edit-box[hidden]{display:none}
+.edit{display:grid;gap:10px}
+.edit .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.fld{display:grid;gap:4px;font-size:12px;font-weight:600;color:var(--muted)}
+.fld input,.fld select{padding:7px 10px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--text);font:inherit;font-size:14px;outline:none;width:100%}
+.fld input:focus,.fld select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.form-actions{display:flex;gap:8px}
+.form-err{color:var(--rejected);font-size:13px}
+.form-err:empty{display:none}
+.sheet-head > .btn{align-self:flex-start;padding:4px 10px}
 
 @media (max-width:760px){
   .col-role,.col-src{display:none}

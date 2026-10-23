@@ -39,6 +39,13 @@ CREATE TABLE IF NOT EXISTS application_emails (
 );
 CREATE INDEX IF NOT EXISTS idx_application_emails_app ON application_emails(application_id);
 
+-- Old names of an application the user renamed, so mail still addressed to the old name
+-- (a sender called "Bofa" after the row was renamed "Bank of America") joins the same row.
+CREATE TABLE IF NOT EXISTS application_aliases (
+  company_key TEXT PRIMARY KEY,
+  application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE
+);
+
 -- Job-related emails no parser understood. Never silently dropped.
 CREATE TABLE IF NOT EXISTS review_queue (
   gmail_message_id TEXT PRIMARY KEY,

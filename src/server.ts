@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import type { Db } from "./db.js";
 import { findExisting } from "./dedup.js";
+import { EditError, editApplication, STATUSES } from "./edit.js";
 import { emailsFor, type EmailFetcher } from "./emails.js";
 import { senderCompany } from "./parsers/index.js";
 import { resolveReview } from "./pipeline.js";
@@ -73,7 +74,55 @@ const DASHBOARD_SCRIPT = `<script>
   // Click a row to read the emails behind it. All text goes in via textContent, never innerHTML.
   var drawer = document.getElementById("drawer"), dBody = document.getElementById("d-body"), opener = null;
   function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
-  function closeDrawer() { drawer.hidden = true; document.body.classList.remove("noscroll"); if (opener) opener.focus(); }
+  var editBox = document.getElementById("d-edit"), editBtn = document.getElementById("d-edit-btn"), dirty = false;
+  var STATUSES = ${JSON.stringify(STATUSES)};
+  function closeEdit() { editBox.hidden = true; editBox.textContent = ""; editBtn.hidden = false; }
+  function closeDrawer() {
+    closeEdit();
+    drawer.hidden = true; document.body.classList.remove("noscroll");
+    if (dirty) { location.reload(); return; } // counts, filters and the status bar catch up
+    if (opener) opener.focus();
+  }
+  // Redraw one table row (and the panel header) from the server's copy of the application.
+  function updateRow(r, a) {
+    r.dataset.status = a.status; r.dataset.company = a.company.toLowerCase(); r.dataset.date = a.date_applied || "";
+    var co = r.querySelector(".co"); co.lastChild.textContent = a.company;
+    var badge = co.querySelector(".badge"); badge.textContent = a.initial; badge.style.background = "hsl(" + a.hue + " 52% 44%)";
+    r.querySelector(".role").textContent = a.role || "";
+    var d = r.querySelector(".date"); d.textContent = rel(a.date_applied); d.title = a.date_applied || "";
+    var p = r.querySelector(".pill"); p.textContent = a.status; p.className = "pill " + a.status;
+    document.getElementById("d-title").textContent = a.company;
+    document.getElementById("d-sub").textContent = a.role || "";
+    var dp = document.getElementById("d-pill"); dp.textContent = a.status; dp.className = "pill " + a.status;
+    dirty = true;
+  }
+  function showEdit(r) {
+    editBox.textContent = "";
+    var form = el("form", "edit"), err = el("div", "form-err");
+    function field(label, input) { var l = el("label", "fld"); l.appendChild(el("span", null, label)); l.appendChild(input); return l; }
+    var company = el("input"); company.value = r.querySelector(".co").lastChild.textContent; company.required = true; company.maxLength = 120;
+    var role = el("input"); role.value = r.querySelector(".role").textContent; role.maxLength = 200; role.placeholder = "Optional";
+    var status = el("select");
+    STATUSES.forEach(function (s) { var o = el("option", null, s); o.value = s; status.appendChild(o); });
+    status.value = r.dataset.status;
+    var date = el("input"); date.type = "date"; date.value = r.dataset.date || "";
+    var two = el("div", "two"); two.appendChild(field("Status", status)); two.appendChild(field("Date applied", date));
+    var actions = el("div", "form-actions"), save = el("button", "btn applied", "Save"), cancel = el("button", "btn quiet", "Cancel");
+    save.type = "submit"; cancel.type = "button"; actions.appendChild(save); actions.appendChild(cancel);
+    [field("Company", company), field("Role", role), two, err, actions].forEach(function (n) { form.appendChild(n); });
+    cancel.addEventListener("click", closeEdit);
+    form.addEventListener("submit", function (e) {
+      e.preventDefault(); save.disabled = true; err.textContent = "";
+      fetch("/api/applications/" + r.dataset.id, {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ company: company.value, role: role.value, status: status.value, date_applied: date.value })
+      })
+        .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || "Could not save"); return j; }); })
+        .then(function (a) { updateRow(r, a); closeEdit(); })
+        .catch(function (e2) { err.textContent = e2.message; save.disabled = false; });
+    });
+    editBox.appendChild(form); editBox.hidden = false; editBtn.hidden = true; company.focus();
+  }
   function renderEmails(list) {
     dBody.textContent = "";
     if (!list.length) { dBody.appendChild(el("div", "empty", "No emails saved for this application yet.")); return; }
@@ -91,7 +140,7 @@ const DASHBOARD_SCRIPT = `<script>
     });
   }
   function openRow(r) {
-    opener = r;
+    opener = r; closeEdit();
     document.getElementById("d-title").textContent = r.querySelector(".co").lastChild.textContent;
     document.getElementById("d-sub").textContent = r.querySelector(".role").textContent;
     var pill = document.getElementById("d-pill"); pill.textContent = r.dataset.status; pill.className = "pill " + r.dataset.status;
@@ -109,6 +158,7 @@ const DASHBOARD_SCRIPT = `<script>
     r.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openRow(r); } });
   });
   document.getElementById("d-close").addEventListener("click", closeDrawer);
+  editBtn.addEventListener("click", function () { if (opener) showEdit(opener); });
   drawer.addEventListener("click", function (e) { if (e.target === drawer) closeDrawer(); });
   addEventListener("keydown", function (e) { if (e.key === "Escape" && !drawer.hidden) closeDrawer(); });
   addEventListener("hashchange", apply);
@@ -154,6 +204,19 @@ export function buildServer(db: Db, fetchById?: EmailFetcher) {
     return reply.header("cache-control", "no-store").send(
       emails.map((e) => ({ ...e, gmail_url: gmailLink(e.gmail_message_id) })),
     );
+  });
+
+  // Manual correction from the panel: rename, change role / status / date. Sends back what the row needs to redraw itself.
+  app.patch<{ Params: { id: string }; Body: Record<string, unknown> | null }>("/api/applications/:id", async (req, reply) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return reply.code(400).send({ error: "invalid id" });
+    try {
+      const a = editApplication(db, id, req.body ?? {});
+      return { ...a, hue: hue(a.company), initial: initial(a.company) };
+    } catch (err) {
+      if (err instanceof EditError) return reply.code(err.statusCode).send({ error: err.message });
+      throw err;
+    }
   });
 
   const reviewCount = () => (db.prepare("SELECT COUNT(*) AS n FROM review_queue WHERE resolved = 0").get() as { n: number }).n;
@@ -235,8 +298,10 @@ ${rows
     <header class="sheet-head">
       <div><h2 id="d-title"></h2><div class="meta" id="d-sub"></div></div>
       <span class="pill" id="d-pill"></span>
+      <button type="button" id="d-edit-btn" class="btn quiet">Edit</button>
       <button type="button" id="d-close" class="x" aria-label="Close">&times;</button>
     </header>
+    <div class="edit-box" id="d-edit" hidden></div>
     <div class="sheet-body" id="d-body"></div>
   </aside>
 </div>`;

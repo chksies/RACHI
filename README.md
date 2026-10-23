@@ -45,6 +45,8 @@ OAuth 2.0 with the `gmail.readonly` scope. The app can read mail but cannot send
 - `GET /`: dashboard with totals, status breakdown and a searchable table
 - `GET /check?company=Stripe&role=...`: "have I already applied?"
 - `GET /api/applications`: JSON list
+- `GET /api/applications/:id/emails`: the emails behind one application (click a row on the dashboard)
+- `PATCH /api/applications/:id`: correct a company, role, status or date (the **Edit** button in the row panel). A rename keeps the old name as an alias so later mail addressed to it still joins the same row.
 
 ## Scripts
 
