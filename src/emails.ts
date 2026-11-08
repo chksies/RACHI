@@ -1,6 +1,12 @@
+/**
+ * The emails behind each application, shown in the panel that opens when you click a row.
+ * Emails are remembered as they are processed; their text is fetched from Gmail (read-only) the
+ * first time it is viewed and cached here afterwards.
+ */
 import type { Db } from "./db.js";
 import type { RawEmail } from "./types.js";
 
+/** One row of application_emails. `body` is null until the text has been fetched once. */
 export interface StoredEmail {
   gmail_message_id: string;
   application_id: number;
@@ -14,6 +20,7 @@ export interface StoredEmail {
 /** Fetches one message from Gmail by id. Absent when Gmail sync is off. */
 export type EmailFetcher = (id: string) => Promise<RawEmail>;
 
+// Cap on stored text per email (characters), so one huge newsletter-style message can't bloat the database.
 const MAX_BODY = 20_000;
 
 /** Remember an email against an application. A later call with a body fills one saved without it. */
@@ -22,6 +29,7 @@ export function recordEmail(
   applicationId: number,
   email: { id: string; from: string | null; subject: string | null; date: Date | string | null; kind: string | null; body?: string | null },
 ) {
+  // The poller passes a Date; the review queue passes an ISO string. Store ISO text either way.
   const received = email.date instanceof Date ? email.date.toISOString() : email.date;
   db.prepare(
     `INSERT INTO application_emails (gmail_message_id, application_id, kind, sender, subject, received_at, body)

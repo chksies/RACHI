@@ -12,6 +12,7 @@ import type { ApplicationStatus } from "./types.js";
 /** Once an application reaches one of these, nothing more needs checking. */
 export const TERMINAL_STATES: readonly ApplicationStatus[] = ["rejected", "offer", "withdrawn"];
 
+/** True for rejected, offer and withdrawn. Takes a plain string because statuses come straight from the database. */
 export function isTerminalState(status: string): boolean {
   return (TERMINAL_STATES as readonly string[]).includes(status);
 }
@@ -26,6 +27,11 @@ export function isTerminalState(status: string): boolean {
  */
 export const NOREPLY_SENDER = /no[-_.]?reply|do[-_.]?not[-_.]?reply|donotreply/i;
 
+/**
+ * Domains of applicant-tracking systems. Mail from one is job mail by definition (see classify),
+ * and its domain says nothing about the employer. Matched as a substring of the From header,
+ * so a new ATS only needs its domain added here.
+ */
 export const ATS_DOMAINS = [
   "lever.co",
   "ashbyhq.com",
@@ -51,11 +57,21 @@ export const NON_EMPLOYER_DOMAINS =
 // Strong phrases are decisive on their own; weak ones only add up.
 // ---------------------------------------------------------------------------
 
+/**
+ * The phrases that identify one kind of email. Write them in lower case: the classifier
+ * lower-cases the email before looking for them. A `strong` phrase is decisive on its own;
+ * `weak` ones only add up.
+ */
 export interface PhraseSet {
   strong: string[];
   weak: string[];
 }
 
+/**
+ * Wording from real rejection letters. One strong phrase makes the email a rejection even if it
+ * also says "thank you for applying". "unfortunately" alone is weak on purpose: confirmations
+ * use it too ("unfortunately we can't reply to every candidate").
+ */
 export const REJECTION: PhraseSet = {
   strong: [
     "moving forward with other candidates",
@@ -79,6 +95,7 @@ export const REJECTION: PhraseSet = {
   weak: ["other candidates", "not selected", "unfortunately", "not be able to offer"],
 };
 
+/** "We got your application." The only kind of mail that creates a new application. */
 export const CONFIRMATION: PhraseSet = {
   strong: [
     "thank you for applying",
@@ -97,6 +114,10 @@ export const CONFIRMATION: PhraseSet = {
   weak: ["we received your application", "your application is under review", "under review"],
 };
 
+/**
+ * Interview invitations and assessments. The bare word "interview" is weak: job marketplaces
+ * send "complete your interview" newsletters that would otherwise look like invitations.
+ */
 export const INTERVIEW: PhraseSet = {
   strong: [
     "invite you to interview",
@@ -116,6 +137,7 @@ export const INTERVIEW: PhraseSet = {
   weak: ["interview", "assessment"],
 };
 
+/** Generic progress mail. It adds a note to an application but never changes its status. */
 export const STATUS: PhraseSet = {
   strong: ["application status", "status update", "progress update", "your application update", "update on your application"],
   weak: ["under review"],
@@ -127,8 +149,10 @@ export const STATUS: PhraseSet = {
 // do), so it only lowers confidence; a strong template match always overrides it.
 // ---------------------------------------------------------------------------
 
+/** An "unsubscribe" footer costs a little confidence (see the note above); it never rejects an email alone. */
 export const SPAM_UNSUBSCRIBE = /unsubscribe/i;
 
+/** Marketing wording; each hit in the subject or body costs a little confidence. */
 export const SPAM_PROMO: RegExp[] = [
   /\bsale\b/i,
   /\b\d{1,2}% off\b/i,
@@ -146,15 +170,20 @@ export const ACCOUNT_CHORE_SUBJECT = /security code|verification code|verify you
 // Extraction templates: where do company and role come from?
 // ---------------------------------------------------------------------------
 
+/** What a template pulled out of an email. Any field it can't find is left out. */
 export interface Match {
   company?: string;
   role?: string;
   location?: string;
 }
 
+/** One extraction rule: a regex, and how to turn its capture groups into a Match. */
 export interface Template {
+  /** Only for readability and debugging. */
   name: string;
+  /** Tested against the subject (SUBJECT_TEMPLATES) or the flattened body (BODY_TEMPLATES). */
   re: RegExp;
+  /** Map the regex's capture groups, e.g. `m[1]` is the role and `m[2]` the company. */
   pick: (m: RegExpMatchArray) => Match;
 }
 

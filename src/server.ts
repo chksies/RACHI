@@ -1,3 +1,8 @@
+/**
+ * The web server: a small JSON API, the dashboard page and the review page. Pages are built as
+ * HTML strings on the server (no framework) with a short script embedded for each page; ui.ts
+ * supplies the shared frame and styles. Everything listens on this computer only (see index.ts).
+ */
 import Fastify from "fastify";
 import type { Db } from "./db.js";
 import { findExisting } from "./dedup.js";
@@ -9,13 +14,16 @@ import { pollStatus, triggerPoll } from "./poller.js";
 import type { Application, ApplicationStatus } from "./types.js";
 import { esc, hue, initial, page } from "./ui.js";
 
+// The statuses the review buttons may file an email as. The edit form allows more (STATUSES in edit.ts).
 const REVIEW_STATUSES: ApplicationStatus[] = ["applied", "interviewing", "rejected"];
 
+/** A link that opens one message in the user's own Gmail. `authuser` picks the right account if several are signed in. */
 const gmailLink = (id: string) => {
   const account = process.env.GMAIL_ACCOUNT;
   return `https://mail.google.com/mail/${account ? `?authuser=${encodeURIComponent(account)}` : ""}#all/${encodeURIComponent(id)}`;
 };
 
+/** A row of review_queue, as listed on /review. */
 interface ReviewRow {
   gmail_message_id: string;
   sender: string | null;
@@ -24,15 +32,21 @@ interface ReviewRow {
   received_at: string | null;
 }
 
+// Magnifier for the search box, inline so it needs no image request.
 const SEARCH_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`;
 
+// The dashboard's browser script, sent as part of the page. It filters, sorts and searches the
+// table in the browser, and runs the side panel (emails and the edit form). It never builds HTML
+// from email text: everything goes in via textContent, so a hostile subject line can't inject markup.
 const DASHBOARD_SCRIPT = `<script>
 (function () {
   var tbody = document.getElementById("rows"), q = document.getElementById("q");
   var rows = [].slice.call(tbody.querySelectorAll("tr[data-status]"));
+  // Sort order for the Status column: the order of the process, not the alphabet.
   var order = { applied: 0, interviewing: 1, offer: 2, rejected: 3, withdrawn: 4 };
   var sortKey = null, sortDir = 1;
 
+  // "2026-10-20" -> "3 days ago". The full date stays available as the cell's tooltip.
   function rel(d) {
     if (!d) return "\\u2014";
     var days = Math.floor((Date.now() - Date.parse(d + "T00:00:00")) / 864e5);
@@ -44,6 +58,7 @@ const DASHBOARD_SCRIPT = `<script>
   }
   rows.forEach(function (r) { var c = r.querySelector(".date"); c.textContent = rel(r.dataset.date); c.title = r.dataset.date || ""; });
 
+  // Show only the rows that match the status filter (the #hash in the URL, e.g. #rejected) and the search box.
   function apply() {
     var f = location.hash.slice(1) || "all", text = q.value.toLowerCase(), shown = 0;
     rows.forEach(function (r) {
@@ -55,9 +70,11 @@ const DASHBOARD_SCRIPT = `<script>
     [].forEach.call(document.querySelectorAll("[data-f]"), function (c) { c.classList.toggle("active", c.dataset.f === f); });
   }
 
+  // Click a column header to sort by it; click again to reverse. Company starts A to Z, the others high to low.
   function sortBy(key) {
     sortDir = sortKey === key ? -sortDir : key === "company" ? 1 : -1;
     sortKey = key;
+    // What each column sorts on.
     var val = function (r) { return key === "date" ? r.dataset.date || "" : key === "status" ? order[r.dataset.status] : r.dataset.company; };
     rows.sort(function (a, b) { var x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * sortDir; });
     var empty = document.getElementById("empty");
@@ -75,6 +92,7 @@ const DASHBOARD_SCRIPT = `<script>
   var drawer = document.getElementById("drawer"), dBody = document.getElementById("d-body"), opener = null;
   function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
   var editBox = document.getElementById("d-edit"), editBtn = document.getElementById("d-edit-btn"), dirty = false;
+  // Filled in from edit.ts when the page is built, so the dropdown can't drift from what the server accepts.
   var STATUSES = ${JSON.stringify(STATUSES)};
   function closeEdit() { editBox.hidden = true; editBox.textContent = ""; editBtn.hidden = false; }
   function closeDrawer() {
@@ -123,6 +141,7 @@ const DASHBOARD_SCRIPT = `<script>
     });
     editBox.appendChild(form); editBox.hidden = false; editBtn.hidden = true; company.focus();
   }
+  // One card per email, oldest first (the server already sorted them).
   function renderEmails(list) {
     dBody.textContent = "";
     if (!list.length) { dBody.appendChild(el("div", "empty", "No emails saved for this application yet.")); return; }
@@ -139,6 +158,7 @@ const DASHBOARD_SCRIPT = `<script>
       dBody.appendChild(card);
     });
   }
+  // Open the panel for a row: fill its header from the row at once, then load the emails.
   function openRow(r) {
     opener = r; closeEdit();
     document.getElementById("d-title").textContent = r.querySelector(".co").lastChild.textContent;
@@ -152,6 +172,7 @@ const DASHBOARD_SCRIPT = `<script>
       .then(function (list) { if (opener === r && !drawer.hidden) renderEmails(list); })
       .catch(function () { dBody.textContent = ""; dBody.appendChild(el("div", "empty", "Could not load emails.")); });
   }
+  // Make rows usable from the keyboard: focusable, and Enter or Space opens them.
   rows.forEach(function (r) {
     r.tabIndex = 0; r.setAttribute("role", "button");
     r.addEventListener("click", function () { openRow(r); });
@@ -160,39 +181,52 @@ const DASHBOARD_SCRIPT = `<script>
   document.getElementById("d-close").addEventListener("click", closeDrawer);
   editBtn.addEventListener("click", function () { if (opener) showEdit(opener); });
   drawer.addEventListener("click", function (e) { if (e.target === drawer) closeDrawer(); });
+  // Clicking the dark area outside the panel (above) or pressing Escape closes it.
   addEventListener("keydown", function (e) { if (e.key === "Escape" && !drawer.hidden) closeDrawer(); });
   addEventListener("hashchange", apply);
   q.addEventListener("input", apply);
-  apply();
+  apply(); // honour a filter already in the URL on first load
 })();
 </script>`;
 
+// The review page's browser script: the Applied / Interviewing / Rejected / Dismiss buttons.
+// These are plain global functions because the buttons call them from inline onclick handlers.
 const REVIEW_SCRIPT = `<script>
+// One fewer item to review: update the count on the page and in the nav badge, and show
+// "All caught up" at zero.
 function bump() {
   var c = document.getElementById("count"), n = Math.max(0, Number(c.textContent) - 1);
   c.textContent = n;
   var nav = document.getElementById("nav-review"); nav.textContent = n; nav.setAttribute("data-n", n);
   if (n === 0) document.getElementById("all-clear").hidden = false;
 }
+// Slide a handled card away (the CSS transition takes 250 ms), then remove it.
 function done(id) {
   var el = document.getElementById("r-" + id);
   el.classList.add("gone");
   setTimeout(function () { el.remove(); bump(); }, 250);
 }
+// POST to the server, as JSON when there is a payload. On failure, show the "fail" message and reject so the card stays.
 function send(url, payload, fail) {
   return fetch(url, payload ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) } : { method: "POST" })
     .then(function (res) { if (!res.ok) throw new Error(); }).catch(function () { alert(fail); throw 0; });
 }
+// File an email as applied / interviewing / rejected. An empty company box is fine: the server works it out.
 function file(id, status) {
   var el = document.getElementById("r-" + id);
   send("/review/" + encodeURIComponent(id) + "/apply", { company: el.querySelector(".co-in").value.trim(), role: el.querySelector(".ro-in").value.trim(), status: status }, "Could not save that one")
     .then(function () { done(id); }, function () {});
 }
+// "Dismiss": not a job application after all. Closes the item without creating anything.
 function dismiss(id) {
   send("/review/" + encodeURIComponent(id) + "/resolve", null, "Could not dismiss that email").then(function () { done(id); }, function () {});
 }
 </script>`;
 
+/**
+ * Build the web server. `fetchById` downloads one Gmail message (read-only); it is missing when
+ * Gmail sync is off, and then the email panel shows only the text already saved.
+ */
 export function buildServer(db: Db, fetchById?: EmailFetcher) {
   const app = Fastify({ logger: true });
 
@@ -219,6 +253,7 @@ export function buildServer(db: Db, fetchById?: EmailFetcher) {
     }
   });
 
+  // How many emails are waiting on /review. Shown in the nav badge and on the dashboard.
   const reviewCount = () => (db.prepare("SELECT COUNT(*) AS n FROM review_queue WHERE resolved = 0").get() as { n: number }).n;
 
   // Pre-apply check: "have I already applied to this company?"
@@ -231,6 +266,7 @@ export function buildServer(db: Db, fetchById?: EmailFetcher) {
       : { applied: false };
   });
 
+  // Every application as JSON, newest first (rows without a date last).
   app.get("/api/applications", async () => db.prepare("SELECT * FROM applications ORDER BY date_applied DESC, id DESC").all());
 
   // Drives the sync indicator: when the next Gmail check happens, whether one is running, and whether anything changed.
@@ -239,6 +275,7 @@ export function buildServer(db: Db, fetchById?: EmailFetcher) {
   // "Check now"
   app.post("/api/poll", async (_req, reply) => (triggerPoll() ? { started: true } : reply.code(409).send({ started: false })));
 
+  // The dashboard. Rendered here on the server; DASHBOARD_SCRIPT adds the filtering and the side panel.
   app.get("/", async (_req, reply) => {
     const rows = db.prepare("SELECT * FROM applications ORDER BY date_applied DESC, id DESC").all() as Application[];
     const countOf = (status: string) => rows.filter((r) => r.status === status).length;
@@ -248,6 +285,7 @@ export function buildServer(db: Db, fetchById?: EmailFetcher) {
       (s) => (s !== "offer" && s !== "withdrawn") || countOf(s) > 0,
     );
 
+    // One card per status (clicking filters the table in the browser), plus a link card to /review when something is waiting.
     const cards = [
       `<a class="card" href="#all" data-f="all" style="--tone:var(--accent)"><span class="num">${rows.length}</span><span class="lbl">Total</span></a>`,
       ...statuses.map(
@@ -256,12 +294,16 @@ export function buildServer(db: Db, fetchById?: EmailFetcher) {
       review ? `<a class="card review" href="/review"><span class="num">${review}</span><span class="lbl">Need review &rarr;</span></a>` : "",
     ].join("");
 
+    // The coloured bar under the cards: each status's share of all applications.
     const split = rows.length
       ? `<div class="split">${statuses
           .filter((s) => countOf(s))
           .map((s) => `<i style="width:${(countOf(s) / rows.length) * 100}%;background:var(--${s})" title="${countOf(s)} ${s}"></i>`)
           .join("")}</div>`
       : `<div class="split"></div>`;
+
+    // The page body. Every table row carries data-* attributes (id, status, company, date) that the
+    // browser script reads to filter, sort and edit without asking the server again.
 
     const body = `
 <div class="cards">${cards}</div>${split}
@@ -309,6 +351,7 @@ ${rows
     return reply.type("text/html").send(page({ title: "RACHI", active: "applications", reviewCount: review, body, script: DASHBOARD_SCRIPT }));
   });
 
+  // Review items still waiting, newest first.
   const unresolved = () =>
     db
       .prepare("SELECT gmail_message_id, sender, subject, kind, received_at FROM review_queue WHERE resolved = 0 ORDER BY received_at DESC")
@@ -325,6 +368,7 @@ ${rows
 <div class="items">
 ${rows
   .map((r) => {
+    // Gmail message ids are hex, so they are safe to place inside the inline onclick handlers below.
     const id = esc(r.gmail_message_id);
     return `<article class="item" id="r-${id}">
   <div>
@@ -356,6 +400,7 @@ ${rows
     return outcome === "not_found" ? reply.code(404).send({ error: "not found" }) : { ok: true, outcome };
   });
 
+  // "Dismiss": close a review item without filing it.
   app.post<{ Params: { id: string } }>("/review/:id/resolve", async (req, reply) => {
     const { changes } = db.prepare("UPDATE review_queue SET resolved = 1 WHERE gmail_message_id = ?").run(req.params.id);
     return changes ? { ok: true } : reply.code(404).send({ error: "not found" });

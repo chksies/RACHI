@@ -1,3 +1,7 @@
+/**
+ * Spotting an expired Gmail login, and picking up a fresh token.json without restarting. These
+ * tests use a temporary token file and fake credentials; they never contact Google.
+ */
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +27,7 @@ describe("picking up a fresh login without a restart", () => {
   let file: string;
   const saved = { ...process.env };
 
+  // Point the auth code at a temp token file with fake credentials (restored in afterEach).
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "rachi-auth-"));
     file = join(dir, "token.json");
@@ -47,6 +52,7 @@ describe("picking up a fresh login without a restart", () => {
 
     // "npm run auth" writes a new login a moment later.
     writeFileSync(file, JSON.stringify({ access_token: "new", refresh_token: "new-refresh" }));
+    // Push the file's modified time forward; two writes in the same instant could look unchanged.
     const later = new Date(Date.now() + 5000);
     utimesSync(file, later, later);
 

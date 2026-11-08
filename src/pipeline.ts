@@ -1,3 +1,7 @@
+/**
+ * Pass 1: what happens to one email. classify -> parse -> match an existing row -> write.
+ * Also the review page's "file this email" action (resolveReview) and the company guess it uses.
+ */
 import { classify } from "./classifier.js";
 import type { Db } from "./db.js";
 import { companyKey, findByText, findExisting, nextStatus } from "./dedup.js";
@@ -5,38 +9,56 @@ import { recordEmail } from "./emails.js";
 import { parseEmail } from "./parsers/index.js";
 import type { ApplicationStatus, EmailKind, RawEmail } from "./types.js";
 
+/**
+ * What processEmail did with an email:
+ * skipped = already handled before; noise = not job mail; created = new application;
+ * updated = moved an existing application; queued = sent to the review page.
+ */
 export type Outcome = "skipped" | "noise" | "created" | "updated" | "queued";
 
+// The status each kind of email implies. "status" mails ("your application is under review") imply none.
 const KIND_TO_STATUS: Partial<Record<EmailKind, ApplicationStatus>> = {
   confirmation: "applied",
   interview: "interviewing",
   rejection: "rejected",
 };
 
+/** Remember this Gmail message so it is never downloaded or applied again (the idempotency guard). */
 function markProcessed(db: Db, id: string, kind: string) {
   db.prepare("INSERT OR IGNORE INTO processed_messages (gmail_message_id, kind) VALUES (?, ?)").run(id, kind);
 }
 
+/** Add one line to an application's change log. Notes only ever grow; nothing is rewritten. */
 function appendNote(existing: string | null, line: string): string {
   return existing ? `${existing}\n${line}` : line;
 }
 
-/** classify -> parse -> dedup -> write. Idempotent per Gmail message id. */
+/**
+ * Handle one email end to end. Safe to call twice with the same email: the second call returns
+ * "skipped". Every outcome except "skipped" is recorded in processed_messages.
+ */
 export function processEmail(db: Db, email: RawEmail): Outcome {
+  // Already handled on an earlier poll (polls overlap on purpose, see pollOnce).
   const seen = db.prepare("SELECT 1 FROM processed_messages WHERE gmail_message_id = ?").get(email.id);
   if (seen) return "skipped";
 
   const { kind } = classify(email);
+  // Not job mail. Still recorded, so it isn't downloaded and re-judged on every poll.
   if (kind === "noise") {
     markProcessed(db, email.id, kind);
     return "noise";
   }
 
   const date = email.date.toISOString().slice(0, 10);
+  // The status this email would set. A "status" mail falls back to "applied" here, but that value
+  // is never used for it: the update branch keeps the old status and the create guard excludes it.
   const status: ApplicationStatus = KIND_TO_STATUS[kind] ?? "applied";
   const parsed = parseEmail(email, kind);
 
+  // One transaction, so a crash can't leave an email half-applied (row updated, email not recorded).
   const run = db.transaction((): Outcome => {
+    // Which row is this about? The parsed company (and role) if the templates named one; otherwise
+    // look for a company we already track mentioned in the sender or subject.
     const existing = parsed
       ? findExisting(db, parsed.company, parsed.role)
       : findByText(db, `${email.from} ${email.subject}`);
@@ -44,6 +66,7 @@ export function processEmail(db: Db, email: RawEmail): Outcome {
     if (existing) {
       // A generic "status" mail carries no new information beyond a note.
       const newStatus = kind === "status" ? existing.status : nextStatus(existing.status, status);
+      // COALESCE only fills a blank role or location; it never overwrites one we already have.
       db.prepare(
         `UPDATE applications
          SET status = ?, role = COALESCE(role, ?), location = COALESCE(location, ?), notes = ?
@@ -75,6 +98,8 @@ export function processEmail(db: Db, email: RawEmail): Outcome {
       return "created";
     }
 
+    // No template could place this email, so park it on /review for the user. It is marked
+    // processed too, so it won't be queued again.
     db.prepare(
       `INSERT OR IGNORE INTO review_queue (gmail_message_id, sender, subject, kind, received_at)
        VALUES (?, ?, ?, ?, ?)`,
@@ -86,6 +111,7 @@ export function processEmail(db: Db, email: RawEmail): Outcome {
   return run();
 }
 
+/** What the user chose for a queued email on /review. Everything but the status is optional. */
 export interface ReviewDecision {
   company?: string;
   role?: string | null;

@@ -1,3 +1,8 @@
+/**
+ * Manual edits from the dashboard's Edit button. The key promise is that a rename sticks: after
+ * "Bofa" becomes "Bank of America", mail still addressed to "Bofa" joins the same row instead
+ * of creating a duplicate.
+ */
 import { describe, expect, it } from "vitest";
 import { openDb } from "./db.js";
 import { companyKey, findByText, findExisting } from "./dedup.js";
@@ -7,13 +12,16 @@ import type { Application, RawEmail } from "./types.js";
 
 type Db = ReturnType<typeof openDb>;
 
+// Insert an application directly (no email involved) and return its id.
 const seed = (db: Db, company: string, over: Partial<Application> = {}): number => {
   const { lastInsertRowid } = db
     .prepare("INSERT INTO applications (company, company_key, role, status, date_applied) VALUES (?, ?, ?, ?, ?)")
     .run(company, companyKey(company), over.role ?? null, over.status ?? "applied", over.date_applied ?? "2026-10-01");
   return Number(lastInsertRowid);
 };
+// Read one application back, to check what an edit did.
 const row = (db: Db, id: number) => db.prepare("SELECT * FROM applications WHERE id = ?").get(id) as Application;
+// A test email with sensible defaults; each test overrides only the fields it cares about.
 const mail = (over: Partial<RawEmail>): RawEmail => ({
   id: Math.random().toString(36).slice(2),
   from: "no-reply@example.com",
@@ -23,6 +31,7 @@ const mail = (over: Partial<RawEmail>): RawEmail => ({
   ...over,
 });
 
+// What an edit changes, and what it refuses.
 describe("editApplication", () => {
   it("changes only the fields that were sent and notes what changed", () => {
     const db = openDb(":memory:");
@@ -64,6 +73,7 @@ describe("editApplication", () => {
   });
 });
 
+// The alias table: the old name keeps working after a rename.
 describe("a rename sticks", () => {
   it("mail still addressed to the old name joins the renamed row instead of duplicating it", () => {
     const db = openDb(":memory:");

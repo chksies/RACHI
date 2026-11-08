@@ -1,9 +1,15 @@
+/**
+ * Manual corrections from the Edit button on the dashboard: rename an application, change its
+ * role, status or date. Validation and the write live here; server.ts only maps errors to HTTP.
+ */
 import type { Db } from "./db.js";
 import { companyKey } from "./dedup.js";
 import type { Application, ApplicationStatus } from "./types.js";
 
+/** Every status a user may set by hand (the dropdown in the edit form uses this list). */
 export const STATUSES: readonly ApplicationStatus[] = ["applied", "interviewing", "rejected", "offer", "withdrawn"];
 
+/** A rejected edit. `statusCode` is the HTTP status to answer with: 400 bad input, 404 no such row. */
 export class EditError extends Error {
   constructor(
     message: string,
@@ -21,6 +27,7 @@ export interface ApplicationPatch {
   date_applied?: unknown;
 }
 
+/** Require a string, trim it and enforce a length limit. `field` only names the field in the error message. */
 const text = (v: unknown, field: string, max: number): string => {
   if (typeof v !== "string") throw new EditError(`${field} must be text`);
   const t = v.trim();
@@ -28,6 +35,7 @@ const text = (v: unknown, field: string, max: number): string => {
   return t;
 };
 
+/** A real calendar date written YYYY-MM-DD. Round-tripping through Date rejects "2026-02-31". */
 function validDate(v: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
   const d = new Date(`${v}T00:00:00Z`);
@@ -43,6 +51,8 @@ export function editApplication(db: Db, id: number, patch: ApplicationPatch): Ap
   const app = db.prepare("SELECT * FROM applications WHERE id = ?").get(id) as Application | undefined;
   if (!app) throw new EditError("application not found", 404);
 
+  // Start from the current values; only the fields present in the patch change. `changes` collects
+  // a human-readable line per change for the application's notes.
   const next = { company: app.company, role: app.role, status: app.status, date_applied: app.date_applied };
   const changes: string[] = [];
 
@@ -69,6 +79,7 @@ export function editApplication(db: Db, id: number, patch: ApplicationPatch): Ap
     next.date_applied = date || null;
   }
 
+  // Nothing actually differs: no write, no note.
   if (!changes.length) return app;
 
   const oldKey = app.company_key;
@@ -76,6 +87,7 @@ export function editApplication(db: Db, id: number, patch: ApplicationPatch): Ap
   const today = new Date().toISOString().slice(0, 10);
   const note = `${today} manual edit: ${changes.join("; ")}`;
 
+  // The alias bookkeeping and the update succeed or fail together.
   db.transaction(() => {
     if (newKey !== oldKey) {
       if (oldKey) db.prepare("INSERT OR IGNORE INTO application_aliases (company_key, application_id) VALUES (?, ?)").run(oldKey, id);

@@ -1,3 +1,8 @@
+/**
+ * `npm run auth` (or reconnect-gmail.bat): sign in to Gmail and save the login to token.json.
+ * Run once at setup, and again whenever the dashboard says the login expired. It opens your
+ * browser to Google's consent page, then catches Google's redirect on a tiny local web server.
+ */
 import { google } from "googleapis";
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
@@ -10,11 +15,13 @@ const client = createOAuthClient();
 const redirect = new URL(process.env.GOOGLE_REDIRECT_URI!);
 
 const authUrl = client.generateAuthUrl({
-  access_type: "offline",
+  access_type: "offline", // gives us a refresh token, so RACHI keeps working without a sign-in every hour
   prompt: "consent", // guarantees a refresh token is issued
   scope: SCOPES,
 });
 
+// Google sends the browser back to GOOGLE_REDIRECT_URI with a one-time ?code=. This server
+// receives it, trades it for tokens, and stops. Anything else on the port gets a 404.
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", redirect.origin);
   if (url.pathname !== redirect.pathname) {
@@ -47,6 +54,7 @@ const server = createServer(async (req, res) => {
     res.writeHead(500).end("Token exchange failed");
     console.error(err);
   } finally {
+    // One shot: stop listening after the first answer, success or failure, so the command exits.
     server.close();
   }
 });

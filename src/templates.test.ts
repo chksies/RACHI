@@ -1,3 +1,8 @@
+/**
+ * Tests for the rule-based part of RACHI: the ATS formats in templates.ts, spam and rejection
+ * handling in the classifier, terminal states, and the status sweep. Company and ATS names come
+ * from real mail; the addresses and message bodies are written for the tests.
+ */
 import { describe, expect, it } from "vitest";
 import { classify } from "./classifier.js";
 import { openDb } from "./db.js";
@@ -7,6 +12,7 @@ import { applyStatusMail } from "./sweep.js";
 import { isTerminalState } from "./templates.js";
 import type { Application, RawEmail } from "./types.js";
 
+// A test email with sensible defaults; each test overrides only the fields it cares about.
 const mail = (over: Partial<RawEmail>): RawEmail => ({
   id: Math.random().toString(36).slice(2),
   from: "no-reply@example.com",
@@ -16,6 +22,7 @@ const mail = (over: Partial<RawEmail>): RawEmail => ({
   ...over,
 });
 
+// Extraction: which company and role does an email name, and where does that come from?
 describe("templates built from real inbox mail", () => {
   it("iCIMS location codes are locations, never companies", () => {
     const p = parseEmail(mail({ from: "Mackenzie Investments @ icims <jobs@icims.com>", subject: "Thank you for applying at CA-ON-Greater Toronto Area" }));
@@ -55,6 +62,8 @@ describe("templates built from real inbox mail", () => {
     expect(adp?.company).toBe("York Hills Centre for Children");
   });
 
+  // A General Motors email said "interest in Early Career Software Developer...". The job title
+  // looks like a name; the company must still come from the sender (generalmotors@myworkday.com).
   it("does not mistake a job title for a company in 'your interest in'", () => {
     const p = parseEmail(
       mail({
@@ -86,6 +95,7 @@ describe("templates built from real inbox mail", () => {
   });
 });
 
+// Classification: spam handling, the no-reply signal, and what counts as a rejection.
 describe("classifier: spam, no-reply and rejection rules", () => {
   const kind = (over: Partial<RawEmail>) => classify(mail(over)).kind;
 
@@ -93,6 +103,8 @@ describe("classifier: spam, no-reply and rejection rules", () => {
     expect(kind({ subject: "Thank you for applying to Acme", body: "We have decided not to move forward with your candidacy." })).toBe("rejection");
   });
 
+  // Cohere's confirmation says "unfortunately" about not replying to everyone. It was once
+  // misread as a rejection; one weak word must not decide it.
   it("a lone 'unfortunately' in a confirmation is not a rejection", () => {
     expect(
       kind({ subject: "Thanks for applying to Cohere!", body: "Unfortunately, due to volume we aren't able to respond to every candidate." }),
@@ -124,6 +136,7 @@ describe("classifier: spam, no-reply and rejection rules", () => {
   });
 });
 
+// A finished application (rejected, offer, withdrawn) stays finished.
 describe("terminal states", () => {
   it("rejected, offer and withdrawn are terminal", () => {
     expect(["rejected", "offer", "withdrawn"].every(isTerminalState)).toBe(true);
@@ -137,6 +150,8 @@ describe("terminal states", () => {
   });
 });
 
+// Pass 2 only moves existing, still-open applications. It must never create one, and never
+// touch one that is already finished.
 describe("status sweep (pass 2)", () => {
   type Db = ReturnType<typeof openDb>;
   const seed = (db: Db, company: string, role: string | null = null, status = "applied") =>
@@ -167,6 +182,8 @@ describe("status sweep (pass 2)", () => {
     expect(applyStatusMail(db, open(db, "clio"), m)).toBe("ignored");
   });
 
+  // Regression: a company called "Point" was moved to interviewing by an unrelated
+  // newspaper-delivery email that happened to contain the word "point".
   it("a company name that only appears in the body is not enough", () => {
     const db = openDb(":memory:");
     seed(db, "Point");

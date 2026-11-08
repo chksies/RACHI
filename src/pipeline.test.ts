@@ -1,3 +1,8 @@
+/**
+ * The email pipeline end to end: parsers, classifier, matching, processEmail and the review
+ * page's resolveReview. Every test builds its own in-memory database, so nothing here touches
+ * data/rachi.db. The newer rules (spam, rejection wording, the sweep) are in templates.test.ts.
+ */
 import { describe, expect, it } from "vitest";
 import { classify } from "./classifier.js";
 import { companyKey } from "./dedup.js";
@@ -6,6 +11,7 @@ import { parseEmail } from "./parsers/index.js";
 import { processEmail, resolveReview } from "./pipeline.js";
 import type { RawEmail } from "./types.js";
 
+// A test email with sensible defaults; each test overrides only the fields it cares about.
 const mail = (over: Partial<RawEmail>): RawEmail => ({
   id: Math.random().toString(36).slice(2),
   from: "no-reply@example.com",
@@ -15,6 +21,7 @@ const mail = (over: Partial<RawEmail>): RawEmail => ({
   ...over,
 });
 
+// One case per ATS format, using subjects seen in a real inbox.
 describe("parsers", () => {
   it("ashby (subject names role and company)", () => {
     const p = parseEmail(mail({ from: "Render <no-reply@ashbyhq.com>", subject: "Application Received — Software Engineer, Dev Velocity (all levels) at Render" }));
@@ -53,6 +60,7 @@ describe("parsers", () => {
   });
 });
 
+// The basics. The finer rules (spam, no-reply, rejection wording) are tested in templates.test.ts.
 describe("classifier", () => {
   it("flags rejections", () => {
     expect(classify(mail({ subject: "Update", body: "We are moving forward with other candidates." })).kind).toBe("rejection");
@@ -62,6 +70,7 @@ describe("classifier", () => {
   });
 });
 
+// The core promise: one application per company, however many emails arrive about it.
 describe("dedup + pipeline", () => {
   it("normalizes company names", () => {
     expect(companyKey("Greenhouse Software, Inc.")).toBe(companyKey("greenhouse"));
@@ -108,6 +117,7 @@ describe("dedup + pipeline", () => {
   });
 });
 
+// Filing an email from the review page by hand.
 describe("resolveReview", () => {
   const queue = (db: ReturnType<typeof openDb>) => {
     const m = mail({ from: "Human Resources <do_not_reply@clearcompany.com>", subject: "Application Received", body: "We have received your application" });
@@ -141,6 +151,8 @@ describe("resolveReview", () => {
   });
 });
 
+// The user just clicks a status button; RACHI has to choose the company itself, and must say
+// "Unknown" rather than guess an employer when nothing names one.
 describe("resolveReview without a typed company", () => {
   const queueMail = (db: ReturnType<typeof openDb>, from: string, subject: string) => {
     const m = mail({ from, subject, body: "We have received your application" });
@@ -174,6 +186,7 @@ describe("resolveReview without a typed company", () => {
   });
 });
 
+// The emails saved behind each application, shown in the dashboard's side panel.
 describe("application emails", () => {
   it("keeps every email behind an application, oldest first, and fills missing bodies from Gmail", async () => {
     const { emailsFor } = await import("./emails.js");
